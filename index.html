@@ -81,6 +81,10 @@
             animation: fadeIn 0.25s ease-in-out;
         }
 
+        .student-program-group[open]>summary .student-program-chevron {
+            transform: rotate(180deg);
+        }
+
         @keyframes fadeIn {
             from {
                 opacity: 0;
@@ -255,17 +259,6 @@
                             <i class="fa-solid fa-arrow-right"></i>
                         </button>
                     </form>
-
-                    <div class="flex items-center gap-3 my-5">
-                        <span class="h-px flex-1 bg-slate-200"></span>
-                        <span class="text-[11px] font-medium uppercase tracking-wider text-slate-400">atau</span>
-                        <span class="h-px flex-1 bg-slate-200"></span>
-                    </div>
-                    <button type="button" onclick="handleGoogleLogin()"
-                        class="w-full py-2.5 px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-sm transition flex items-center justify-center gap-2.5">
-                        <i class="fa-brands fa-google text-base" aria-hidden="true"></i>
-                        <span>Lanjutkan dengan Google</span>
-                    </button>
 
                     <!-- Demo Quick Login Section -->
                     <div class="mt-7 pt-6 border-t border-slate-100">
@@ -639,6 +632,8 @@
             {key: 'nama', label: 'Nama'},
             {key: 'prodi', label: 'Program Studi'},
             {key: 'angkatan', label: 'Angkatan'},
+            {key: 'tahunLulus', label: 'Tahun Lulus'},
+            {key: 'periodeLulus', label: 'Periode Lulus'},
             {key: 'status', label: 'Status Lulusan'},
             {key: 'perusahaan', label: 'Perusahaan / Instansi'},
             {key: 'jabatan', label: 'Jabatan'},
@@ -669,6 +664,7 @@
             rolePermissions: {},
             notificationTab: 'all',
             superAdminSidebarOpenGroups: {superadmin: true},
+            sidebarOpenGroups: {},
             tracerStep: 1,
             rekognisiTab: 'list', // 'form' or 'list'
             editingRekognisiId: null,
@@ -764,6 +760,10 @@
             studentImportSummary: null,
             showStudentNiks: false,
             studentSummaryDraft: "",
+            studentSummarySelectedCharts: null,
+            studentSummaryChartSettings: {},
+            studentSummaryFilters: {year: 'all', period: 'all', program: 'all'},
+            studentSummaryAiPrompt: "",
             editingDataSubmissionId: null,
             dataSubmissions: [],
             auditTrail: loadDemoArray(DEMO_AUDIT_TRAIL_KEY),
@@ -1015,6 +1015,35 @@
             });
         }
 
+        function getRoleMenuGroups(role, menus) {
+            const groupsByRole = {
+                mahasiswa: [
+                    {id: 'overview', label: 'Ringkasan', icon: 'fa-house', menuIds: ['dashboard']},
+                    {id: 'study', label: 'Tracer & Rekognisi', icon: 'fa-graduation-cap', menuIds: ['tracer', 'rekognisi']},
+                    {id: 'career', label: 'Karier', icon: 'fa-briefcase', menuIds: ['cv-karir', 'career-jobs']}
+                ],
+                tracer: [
+                    {id: 'overview', label: 'Ringkasan', icon: 'fa-chart-pie', menuIds: ['dashboard']},
+                    {id: 'management', label: 'Pengaturan & Mitra', icon: 'fa-sliders', menuIds: ['manage-academic', 'manage-companies']},
+                    {id: 'data', label: 'Data & Laporan', icon: 'fa-database', menuIds: ['company-surveys', 'monitoring-tracer', 'student-import', 'student-directory', 'student-summary', 'data-submissions']},
+                    {id: 'review', label: 'Verifikasi & Audit', icon: 'fa-clipboard-check', menuIds: ['verifikasi-rekognisi', 'audit-trail']}
+                ],
+                kaprodi: [
+                    {id: 'analytics', label: 'Analitik & Kurikulum', icon: 'fa-chart-line', menuIds: ['dashboard', 'kompetensi-prodi']},
+                    {id: 'review', label: 'Rekognisi & Pengajuan', icon: 'fa-file-circle-check', menuIds: ['rekognisi-prodi', 'data-submissions']}
+                ],
+                dekan: [
+                    {id: 'analytics', label: 'Analisis Eksekutif', icon: 'fa-building-columns', menuIds: ['dashboard', 'perbandingan-prodi']},
+                    {id: 'review', label: 'Verifikasi Data', icon: 'fa-file-circle-check', menuIds: ['data-submissions']}
+                ]
+            };
+            const definitions = groupsByRole[role] || [{id: 'main', label: 'Menu Utama', icon: 'fa-bars', menuIds: menus.map(menu => menu.id)}];
+            return definitions.map(group => ({
+                ...group,
+                menus: menus.filter(menu => group.menuIds.includes(menu.id))
+            })).filter(group => group.menus.length);
+        }
+
         function saveRolePermissions(role, event) {
             event.preventDefault();
             if (!appState.currentUser || appState.currentUser.role !== 'superadmin' || !USERS_BY_ROLE[role] || role === 'superadmin') {
@@ -1099,12 +1128,14 @@
         ];
 
         let activeCharts = [];
+        let studentSummaryCharts = new Map();
 
         function destroyCharts() {
             activeCharts.forEach(c => {
                 if (c && typeof c.destroy === 'function') c.destroy();
             });
             activeCharts = [];
+            studentSummaryCharts = new Map();
         }
 
         // ---------------------------------------------------------
@@ -1123,10 +1154,6 @@
                 forgotBox.classList.add('hidden');
                 loginBox.classList.remove('hidden');
             }
-        }
-
-        function handleGoogleLogin() {
-            showToast('Login Google belum aktif. Integrasi OAuth INSTIKI perlu dikonfigurasi terlebih dahulu.', 'info');
         }
 
         function togglePasswordVisibility() {
@@ -1307,9 +1334,19 @@
             return `${program.jenjang} ${program.nama}`;
         }
 
-        function toggleSuperAdminSidebarGroup(role) {
-            if (!appState.currentUser || appState.currentUser.role !== 'superadmin' || !USERS_BY_ROLE[role]) return;
-            appState.superAdminSidebarOpenGroups[role] = !appState.superAdminSidebarOpenGroups[role];
+        function toggleSidebarGroup(groupId) {
+            const user = appState.currentUser;
+            if (!user) return;
+            if (user.role === 'superadmin') {
+                if (!USERS_BY_ROLE[groupId]) return;
+                appState.superAdminSidebarOpenGroups[groupId] = !appState.superAdminSidebarOpenGroups[groupId];
+            } else {
+                const group = getRoleMenuGroups(user.role, getRoleMenus(user.role))
+                    .find(item => item.id === groupId);
+                if (!group) return;
+                const key = `${user.role}:${groupId}`;
+                appState.sidebarOpenGroups[key] = appState.sidebarOpenGroups[key] === false;
+            }
             renderSidebar();
         }
 
@@ -1345,13 +1382,15 @@
             const studentDegree = user.role === 'mahasiswa' ? getStudentDegree() : '';
             const availableMenus = user.role === 'superadmin'
                 ? getSuperAdminMenuGroups()
-                : getRoleMenus(user.role).map(menu => ({...menu, accessRole: user.role}));
-            const visibleMenus = availableMenus.filter(menu => {
-                if (user.role === 'superadmin') return true;
-                if (user.role === 'superadmin' || user.role !== 'mahasiswa' || !menu.formRuleId) return true;
-                const rule = appState.formDegreeRules.find(item => item.id === menu.formRuleId);
-                return !rule || rule.allLevels || rule.levels.includes(studentDegree);
-            });
+                : getRoleMenuGroups(user.role, getRoleMenus(user.role).map(menu => ({...menu, accessRole: user.role})));
+            const visibleMenus = availableMenus.map(group => ({
+                ...group,
+                menus: group.menus.filter(menu => {
+                    if (user.role !== 'mahasiswa' || !menu.formRuleId) return true;
+                    const rule = appState.formDegreeRules.find(item => item.id === menu.formRuleId);
+                    return !rule || rule.allLevels || rule.levels.includes(studentDegree);
+                })
+            })).filter(group => group.menus.length);
 
             const navContainer = document.getElementById('sidebar-nav');
             if (user.role === 'superadmin') {
@@ -1360,7 +1399,7 @@
                     return `
               <section class="mb-2">
                 <button type="button" aria-expanded="${isExpanded}" aria-controls="superadmin-menu-${group.role}"
-                  onclick="toggleSuperAdminSidebarGroup('${group.role}')"
+                  onclick="toggleSidebarGroup('${group.role}')"
                   class="w-full flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-left transition ${isExpanded ? 'bg-slate-100 text-instiki-navy' : 'text-slate-600 hover:bg-slate-50'}">
                   <i class="fa-solid ${group.icon} w-4 text-center text-instiki-red"></i>
                   <span class="min-w-0 flex-1 truncate text-xs font-bold">${escapeHtml(group.label)}</span>
@@ -1373,7 +1412,24 @@
               </section>`;
                 }).join('');
             } else {
-                navContainer.innerHTML = visibleMenus.map(renderSidebarMenuButton).join('');
+                navContainer.innerHTML = visibleMenus.map(group => {
+                    const groupKey = `${user.role}:${group.id}`;
+                    const isExpanded = appState.sidebarOpenGroups[groupKey] !== false;
+                    return `
+              <section class="mb-2">
+                <button type="button" aria-expanded="${isExpanded}" aria-controls="sidebar-menu-${groupKey}"
+                  onclick="toggleSidebarGroup('${group.id}')"
+                  class="w-full flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-left transition ${isExpanded ? 'bg-slate-100 text-instiki-navy' : 'text-slate-600 hover:bg-slate-50'}">
+                  <i class="fa-solid ${group.icon} w-4 text-center text-instiki-red"></i>
+                  <span class="min-w-0 flex-1 truncate text-xs font-bold">${escapeHtml(group.label)}</span>
+                  <span class="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-500">${group.menus.length}</span>
+                  <i class="fa-solid fa-chevron-down text-[10px] transition-transform ${isExpanded ? 'rotate-180' : ''}"></i>
+                </button>
+                <div id="sidebar-menu-${groupKey}" class="${isExpanded ? 'mt-1 space-y-1 pl-2' : 'hidden'}">
+                  ${isExpanded ? group.menus.map(renderSidebarMenuButton).join('') : ''}
+                </div>
+              </section>`;
+                }).join('');
             }
         }
 
@@ -1448,8 +1504,9 @@
                     main.innerHTML = renderStudentDirectoryPage();
                 } else if (page === 'student-summary') {
                     titleEl.textContent = "Ringkasan Data Mahasiswa & PDF";
-                    subEl.textContent = "Tinjau dan edit ringkasan sebelum mencetak atau menyimpan sebagai PDF.";
+                    subEl.textContent = "Edit ringkasan dan grafik, lalu unduh pratinjaunya sebagai PDF.";
                     main.innerHTML = renderStudentSummaryPage();
+                    initStudentSummaryCharts();
                 } else if (page === 'data-submissions') {
                     titleEl.textContent = "Pengajuan Data ke Prodi";
                     subEl.textContent = "Unggah PDF dan pantau tahapan verifikasi Prodi hingga Dekan.";
@@ -2701,6 +2758,176 @@
             navigateTo('tracer');
         }
 
+        function hasTracerAnswer(value) {
+            return value !== null && value !== undefined && String(value).trim() !== '';
+        }
+
+        function getTracerFormForStep(step) {
+            const form = document.getElementById('tracer-wizard-form');
+            return form && Number(form.dataset.tracerStep) === step ? form : null;
+        }
+
+        function tracerRadioAnswered(step, name, fallback) {
+            const form = getTracerFormForStep(step);
+            return form
+                ? Boolean(form.querySelector(`input[name="${name}"]:checked`))
+                : hasTracerAnswer(fallback);
+        }
+
+        function tracerFieldAnswered(step, id, fallback) {
+            const form = getTracerFormForStep(step);
+            const field = form && form.querySelector(`#${id}`);
+            return field ? hasTracerAnswer(field.value) : hasTracerAnswer(fallback);
+        }
+
+        function tracerCheckboxAnswered(step, name, fallback) {
+            const form = getTracerFormForStep(step);
+            return form
+                ? form.querySelectorAll(`input[name="${name}"]:checked`).length > 0
+                : Array.isArray(fallback) && fallback.length > 0;
+        }
+
+        function tracerCurrentRadioValue(step, name, fallback) {
+            const form = getTracerFormForStep(step);
+            const selected = form && form.querySelector(`input[name="${name}"]:checked`);
+            return selected ? selected.value : fallback;
+        }
+
+        function getTracerStepQuestions(step, td) {
+            const questions = [];
+            const add = (label, answered) => questions.push({label, answered});
+
+            if (step === 1) {
+                const status = tracerCurrentRadioValue(step, 'statusSaatIni', td.statusSaatIni);
+                const isWorking = status === 'Bekerja (full time / part time)' || status === 'Wiraswasta';
+                add('Status Anda saat ini', tracerRadioAnswered(step, 'statusSaatIni', td.statusSaatIni));
+                if (!isWorking) return questions;
+
+                const kerjaKurang6Bulan = tracerCurrentRadioValue(step, 'kerjaKurang6Bulan', td.kerjaKurang6Bulan);
+                add('Mendapat pekerjaan dalam 6 bulan / sebelum lulus', tracerRadioAnswered(step, 'kerjaKurang6Bulan', td.kerjaKurang6Bulan));
+                if (kerjaKurang6Bulan === 'Ya') {
+                    add('Lama waktu mendapatkan pekerjaan', tracerFieldAnswered(step, 'inp-bulan-kerja', td.bulanMendapatKerja));
+                    add('Pendapatan per bulan', tracerFieldAnswered(step, 'inp-pendapatan', td.pendapatanPerBulan));
+                }
+                add('Provinsi tempat bekerja', tracerFieldAnswered(step, 'inp-provinsi', td.provinsi));
+                add('Kota / kabupaten tempat bekerja', tracerFieldAnswered(step, 'inp-kota', td.kota));
+                add('Jenis perusahaan / instansi', tracerRadioAnswered(step, 'jenisPerusahaan', td.jenisPerusahaan));
+                if (tracerCurrentRadioValue(step, 'jenisPerusahaan', td.jenisPerusahaan) === 'Lainnya') {
+                    add('Jenis perusahaan lainnya', tracerFieldAnswered(step, 'inp-jenis-perusahaan-lainnya', td.jenisPerusahaanLainnya));
+                }
+
+                const form = getTracerFormForStep(step);
+                const companySelect = form && form.querySelector('#inp-nama-perusahaan');
+                const companyValue = companySelect ? companySelect.value : '';
+                const companyAnswered = companySelect
+                    ? (companyValue === '__new__'
+                        ? tracerFieldAnswered(step, 'inp-nama-perusahaan-baru', td.namaPerusahaan)
+                        : hasTracerAnswer(companyValue))
+                    : hasTracerAnswer(td.namaPerusahaan);
+                add('Nama perusahaan / kantor', companyAnswered);
+                add('Posisi / jabatan saat ini', tracerFieldAnswered(step, 'inp-posisi-jabatan', td.posisiJabatan));
+                add('Deskripsi pekerjaan', tracerFieldAnswered(step, 'inp-deskripsi-pekerjaan', td.deskripsiPekerjaan));
+                add('Kesesuaian dengan profil program studi', tracerRadioAnswered(step, 'sesuaiProfilProdi', td.sesuaiProfilProdi));
+                add('Keterkaitan pekerjaan dengan bidang IT', tracerRadioAnswered(step, 'berkaitanIT', td.berkaitanIT));
+                add('Tingkat tempat kerja', tracerRadioAnswered(step, 'tingkatTempatKerja', td.tingkatTempatKerja));
+            } else if (step === 2) {
+                if (td.statusSaatIni === 'Melanjutkan Pendidikan') {
+                    add('Sumber biaya studi lanjut', tracerRadioAnswered(step, 'studiSumberBiaya', td.studiSumberBiaya));
+                    add('Tanggal masuk studi lanjut', tracerFieldAnswered(step, 'inp-studi-tgl', td.studiTanggalMasuk));
+                    add('Perguruan tinggi tujuan', tracerFieldAnswered(step, 'inp-studi-pt', td.studiPerguruanTinggi));
+                    add('Program studi lanjut', tracerFieldAnswered(step, 'inp-studi-prodi', td.studiProgramStudi));
+                }
+                add('Sumber dana kuliah S1', tracerRadioAnswered(step, 'sumberDanaS1', td.sumberDanaS1));
+                if (tracerCurrentRadioValue(step, 'sumberDanaS1', td.sumberDanaS1) === 'Lainnya') {
+                    add('Sumber dana lainnya', tracerFieldAnswered(step, 'inp-sumber-dana-lainnya', td.sumberDanaS1Lainnya));
+                }
+                add('Hubungan bidang studi dengan pekerjaan', tracerRadioAnswered(step, 'hubunganBidangStudi', td.hubunganBidangStudi));
+                add('Tingkat pendidikan yang sesuai dengan pekerjaan', tracerRadioAnswered(step, 'tingkatPendidikanTepat', td.tingkatPendidikanTepat));
+            } else if (step === 3) {
+                ASPEK_KOMPETENSI.forEach(aspect => {
+                    add(`Kompetensi "${aspect.label}" saat lulus`, tracerRadioAnswered(step, `kompA_${aspect.id}`, td.kompetensiA[aspect.id]));
+                    add(`Kebutuhan kompetensi "${aspect.label}" di pekerjaan`, tracerRadioAnswered(step, `kompB_${aspect.id}`, td.kompetensiB[aspect.id]));
+                });
+                METODE_PEMBELAJARAN.forEach(method => {
+                    add(`Metode pembelajaran: ${method.label}`, tracerRadioAnswered(step, `metode_${method.id}`, td.metode[method.id]));
+                });
+            } else if (step === 4) {
+                const waktuCariKerja = tracerCurrentRadioValue(step, 'waktuCariKerja', td.waktuCariKerja);
+                add('Waktu mulai mencari pekerjaan', tracerRadioAnswered(step, 'waktuCariKerja', td.waktuCariKerja));
+                if (waktuCariKerja === 'sebelum') {
+                    add('Bulan mencari kerja sebelum lulus', tracerFieldAnswered(step, 'inp-bulan-sebelum', td.bulanSebelumLulus));
+                } else if (waktuCariKerja === 'sesudah') {
+                    add('Bulan mencari kerja setelah lulus', tracerFieldAnswered(step, 'inp-bulan-sesudah', td.bulanSesudahLulus));
+                }
+                if (waktuCariKerja !== 'tidak') {
+                    add('Cara mencari pekerjaan', tracerCheckboxAnswered(step, 'caraCariKerja', td.caraCariKerja));
+                }
+                add('Jumlah perusahaan yang dilamar', tracerFieldAnswered(step, 'inp-jml-dilamar', td.jumlahDilamar));
+                add('Jumlah perusahaan yang merespons', tracerFieldAnswered(step, 'inp-jml-respons', td.jumlahMerespons));
+                add('Jumlah undangan wawancara', tracerFieldAnswered(step, 'inp-jml-wawancara', td.jumlahWawancara));
+                const aktifCari = tracerCurrentRadioValue(step, 'aktifCari4Minggu', td.aktifCari4Minggu);
+                add('Aktif mencari pekerjaan dalam 4 minggu terakhir', tracerRadioAnswered(step, 'aktifCari4Minggu', td.aktifCari4Minggu));
+                if (aktifCari === 'Lainnya') {
+                    add('Keterangan aktivitas pencarian kerja', tracerFieldAnswered(step, 'inp-aktif-lainnya', td.aktifCari4MingguLainnya));
+                }
+                if (td.sesuaiProfilProdi === 'Tidak sesuai') {
+                    add('Alasan pekerjaan tidak sesuai dengan pendidikan', tracerCheckboxAnswered(step, 'alasanTidakSesuai', td.alasanTidakSesuai));
+                }
+            }
+
+            return questions;
+        }
+
+        function renderTracerStepChecklist(step, td) {
+            const unanswered = getTracerStepQuestions(step, td).filter(question => !question.answered);
+            if (!unanswered.length) {
+                return `
+          <section class="rounded-xl border border-emerald-200 bg-emerald-50 p-4" role="status" aria-live="polite">
+            <div class="flex items-center gap-2 text-sm font-bold text-emerald-800">
+              <i class="fa-solid fa-circle-check"></i>
+              <span>Semua pertanyaan yang berlaku di bagian ini sudah dijawab.</span>
+            </div>
+          </section>`;
+            }
+            return `
+          <section class="rounded-xl border border-amber-300 bg-amber-50 p-4 sm:p-5" role="status" aria-live="polite">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h4 class="flex items-center gap-2 text-sm font-bold text-amber-900">
+                <i class="fa-solid fa-circle-exclamation"></i>
+                <span>Yang perlu dijawab di bagian ini</span>
+              </h4>
+              <span class="rounded-full bg-white px-2.5 py-1 text-[11px] font-bold text-amber-900">${unanswered.length} pertanyaan belum dijawab</span>
+            </div>
+            <ul class="mt-3 grid gap-2 border-t border-amber-200 pt-3 sm:grid-cols-2">
+              ${unanswered.map(question => `
+                <li class="flex items-start gap-2 text-xs leading-relaxed text-amber-950">
+                  <i class="fa-solid fa-circle text-[6px] text-amber-600 mt-1.5 shrink-0"></i>
+                  <span>${escapeHtml(question.label)}</span>
+                </li>
+              `).join('')}
+            </ul>
+          </section>`;
+        }
+
+        function updateTracerStepChecklist() {
+            const checklist = document.getElementById('tracer-step-checklist');
+            if (checklist) {
+                checklist.innerHTML = renderTracerStepChecklist(appState.tracerStep, appState.tracerData);
+            }
+            for (let step = 1; step <= 4; step++) {
+                const status = document.getElementById(`tracer-step-status-${step}`);
+                if (!status) continue;
+                const unansweredCount = getTracerStepQuestions(step, appState.tracerData)
+                    .filter(question => !question.answered).length;
+                status.textContent = unansweredCount
+                    ? `${unansweredCount} belum dijawab`
+                    : 'Semua terjawab';
+                status.className = `mt-1 block text-[10px] font-semibold ${unansweredCount
+                    ? (step === appState.tracerStep ? 'text-amber-200' : 'text-amber-700')
+                    : (step === appState.tracerStep ? 'text-emerald-300' : 'text-emerald-700')}`;
+            }
+        }
+
         function renderMahasiswaTracerWizard() {
             const cycle = getStudentTracerCycle();
             if (!cycle.eligible) {
@@ -2760,7 +2987,8 @@
             <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
               ${stepsMeta.map(s => {
                 const isActive = step === s.num;
-                const isDone = td.completedSteps.includes(s.num) || td.submitted;
+                const unansweredCount = getTracerStepQuestions(s.num, td).filter(question => !question.answered).length;
+                const isDone = unansweredCount === 0 || td.submitted;
                 return `
                   <button type="button" onclick="saveCurrentTracerStep(false); appState.tracerStep=${s.num}; renderPage();"
                     class="flex items-center gap-3 p-3 rounded-xl border text-left transition ${isActive
@@ -2780,6 +3008,11 @@
                     <div class="overflow-hidden">
                       <div class="text-xs font-bold truncate">${s.title}</div>
                       <div class="text-[11px] truncate ${isActive ? 'text-slate-300' : 'text-slate-500'}">${s.sub}</div>
+                      <span id="tracer-step-status-${s.num}" class="mt-1 block text-[10px] font-semibold ${unansweredCount
+                        ? (isActive ? 'text-amber-200' : 'text-amber-700')
+                        : (isActive ? 'text-emerald-300' : 'text-emerald-700')}">${unansweredCount
+                        ? `${unansweredCount} belum dijawab`
+                        : 'Semua terjawab'}</span>
                     </div>
                   </button>
                 `;
@@ -2788,7 +3021,8 @@
           </div>
 
           <!-- Active Step Form Body -->
-          <form id="tracer-wizard-form" class="bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 shadow-xs space-y-6">
+          <form id="tracer-wizard-form" data-tracer-step="${step}" oninput="updateTracerStepChecklist()" onchange="updateTracerStepChecklist()" class="bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 shadow-xs space-y-6">
+            <div id="tracer-step-checklist">${renderTracerStepChecklist(step, td)}</div>
             ${step === 1 ? renderTracerStep1() : ''}
             ${step === 2 ? renderTracerStep2() : ''}
             ${step === 3 ? renderTracerStep3() : ''}
@@ -3589,8 +3823,12 @@
                 td.alasanTidakSesuai = Array.from(document.querySelectorAll('input[name="alasanTidakSesuai"]:checked')).map(c => c.value);
             }
 
-            if (!td.completedSteps.includes(step)) {
+            const stepHasUnansweredQuestions = getTracerStepQuestions(step, td)
+                .some(question => !question.answered);
+            if (!stepHasUnansweredQuestions && !td.completedSteps.includes(step)) {
                 td.completedSteps.push(step);
+            } else if (stepHasUnansweredQuestions) {
+                td.completedSteps = td.completedSteps.filter(completedStep => completedStep !== step);
             }
             if (step === 1) {
                 appState.cvProfile.jabatan = td.posisiJabatan;
@@ -3665,12 +3903,18 @@
                 appState.alumniTracerRecords[idx].tingkat = appState.tracerData.tingkatTempatKerja;
                 appState.alumniTracerRecords[idx].kesesuaian = appState.tracerData.hubunganBidangStudi;
                 appState.alumniTracerRecords[idx].gaji = appState.tracerData.pendapatanPerBulan;
+                appState.alumniTracerRecords[idx].tanggalLulus = appState.cvProfile.tanggalLulus || appState.alumniTracerRecords[idx].tanggalLulus;
+                appState.alumniTracerRecords[idx].tahunLulus = appState.cvProfile.tahunLulus || getStudentSummaryYear(appState.cvProfile.tanggalLulus) || appState.alumniTracerRecords[idx].tahunLulus;
+                appState.alumniTracerRecords[idx].periodeLulus = appState.cvProfile.periodeLulus || appState.alumniTracerRecords[idx].periodeLulus;
             } else {
                 appState.alumniTracerRecords.push({
                     nim: appState.cvProfile.nim,
                     nama: appState.cvProfile.nama,
                     prodi: programName,
                     angkatan: "-",
+                    tanggalLulus: appState.cvProfile.tanggalLulus || "",
+                    tahunLulus: appState.cvProfile.tahunLulus || getStudentSummaryYear(appState.cvProfile.tanggalLulus),
+                    periodeLulus: appState.cvProfile.periodeLulus || "",
                     status: appState.tracerData.statusSaatIni,
                     perusahaan: appState.tracerData.namaPerusahaan || "-",
                     jabatan: appState.tracerData.posisiJabatan || "-",
@@ -5415,7 +5659,7 @@
           <section class="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
             <h2 class="font-display text-xl font-bold text-instiki-navy">Unggah Daftar Mahasiswa</h2>
             <p class="mt-1 text-sm text-slate-600">Format yang didukung: Excel (.xlsx, .xls) atau CSV. Baris pertama harus berisi nama kolom.</p>
-            <p class="mt-3 rounded-xl bg-slate-50 p-3 text-xs leading-relaxed text-slate-600">Kolom wajib: <strong>nama, nim, jurusan/prodi, email, hp/telepon, nik</strong>. NIM digunakan sebagai kunci untuk memperbarui data yang sudah diimpor.</p>
+            <p class="mt-3 rounded-xl bg-slate-50 p-3 text-xs leading-relaxed text-slate-600">Kolom wajib: <strong>nama, nim, jurusan/prodi, email, hp/telepon, nik</strong>. Untuk filter grafik lulusan, sertakan kolom opsional <strong>tahun_lulus</strong> dan <strong>periode_lulus</strong> (isi periode 1 atau 2). NIM digunakan sebagai kunci untuk memperbarui data yang sudah diimpor.</p>
             <form onsubmit="importStudentSpreadsheet(event)" class="mt-5 flex flex-col gap-4 sm:flex-row sm:items-end">
               <label class="flex-1 text-xs font-semibold text-slate-700">Pilih file Excel/CSV
                 <input id="student-import-file" type="file" accept=".xlsx,.xls,.csv" required class="mt-1.5 block w-full rounded-xl border border-slate-300 px-3 py-2 text-sm file:mr-3 file:rounded-lg file:border-0 file:bg-red-50 file:px-3 file:py-2 file:text-xs file:font-bold file:text-instiki-red" />
@@ -5466,7 +5710,7 @@
         }
 
         function downloadStudentImportTemplate() {
-            const content = 'nama,nim,jurusan,email,hp,nik\r\n';
+            const content = 'nama,nim,jurusan,email,hp,nik,tahun_lulus,periode_lulus\r\n';
             const blob = new Blob([content], {type: 'text/csv;charset=utf-8'});
             const url = URL.createObjectURL(blob);
             const anchor = document.createElement('a');
@@ -5517,13 +5761,17 @@
                     prodi: ['jurusan', 'prodi', 'programstudi', 'jurusanprodi'],
                     email: ['email', 'emailmahasiswa'],
                     phone: ['hp', 'nohp', 'nomorhp', 'telepon', 'notelp', 'nomorhandphone'],
-                    nik: ['nik', 'nomorindukkependudukan']
+                    nik: ['nik', 'nomorindukkependudukan'],
+                    tahunLulus: ['tahunlulus', 'tahunwisuda', 'thnlulus', 'thnwisuda'],
+                    tanggalLulus: ['tanggallulus', 'tanggalwisuda', 'tgllulus', 'tglwisuda'],
+                    periodeLulus: ['periodelulus', 'periodewisuda', 'periodakelulusan', 'gelombangwisuda']
                 };
                 const columns = {};
                 Object.keys(aliases).forEach(field => {
                     columns[field] = aliases[field].map(alias => headerNames[alias]).find(Boolean);
                 });
-                const missing = Object.keys(columns).filter(field => !columns[field]);
+                const requiredFields = ['nama', 'nim', 'prodi', 'email', 'phone', 'nik'];
+                const missing = requiredFields.filter(field => !columns[field]);
                 if (missing.length) {
                     showToast(`Kolom wajib belum ditemukan: ${missing.join(', ')}.`, 'error');
                     return;
@@ -5542,7 +5790,9 @@
                         prodi: value('prodi'),
                         email: value('email'),
                         phone: value('phone'),
-                        nik: value('nik')
+                        nik: value('nik'),
+                        tahunLulus: value('tahunLulus') || getStudentSummaryYear(value('tanggalLulus')),
+                        periodeLulus: value('periodeLulus')
                     };
                     const valid = student.nama && student.nim && student.prodi &&
                         /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(student.email) &&
@@ -5705,6 +5955,13 @@
             const students = appState.studentDirectory.filter(student =>
                 [student.nama, student.nim, student.prodi, student.email].some(value => value.toLocaleLowerCase('id').includes(search))
             );
+            const studentsByProgram = students.reduce((groups, student) => {
+                const program = student.prodi || 'Program studi belum ditentukan';
+                if (!groups[program]) groups[program] = [];
+                groups[program].push(student);
+                return groups;
+            }, {});
+            const programGroups = Object.keys(studentsByProgram).sort((a, b) => a.localeCompare(b, 'id'));
             return `
         <div class="space-y-6 fade-in">
           <div class="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900"><i class="fa-solid fa-shield-halved mr-1"></i>Data ini adalah data impor lokal untuk prototipe. NIK disamarkan secara default; jangan masukkan data pribadi nyata.</div>
@@ -5717,31 +5974,46 @@
                 <button onclick="toggleStudentNikVisibility()" class="rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700">${appState.showStudentNiks ? 'Samarkan NIK' : 'Tampilkan NIK'}</button>
               </div>
             </div>
-            <div class="overflow-x-auto">
-              <table class="w-full min-w-[950px] text-left text-xs">
-                <thead><tr class="bg-slate-50 text-[11px] uppercase text-slate-500"><th class="p-4">Nama</th><th class="p-4">NIM</th><th class="p-4">Jurusan / Prodi</th><th class="p-4">Email</th><th class="p-4">HP</th><th class="p-4">NIK</th></tr></thead>
-                <tbody class="divide-y divide-slate-100">
-                  ${students.length ? students.map(student => `
-                    <tr><td class="p-4 font-semibold text-slate-800">${escapeHtml(student.nama)}</td><td class="p-4">${escapeHtml(student.nim)}</td><td class="p-4">${escapeHtml(student.prodi)}</td><td class="p-4">${escapeHtml(student.email)}</td><td class="p-4">${escapeHtml(student.phone)}</td><td class="p-4 font-mono">${escapeHtml(maskStudentNik(student.nik))}</td></tr>
-                  `).join('') : `<tr><td colspan="6" class="p-8 text-center text-slate-400">${appState.studentDirectory.length ? 'Tidak ada data yang cocok.' : 'Belum ada data. Unggah file melalui menu Unggah Data Mahasiswa.'}</td></tr>`}
-                </tbody>
-              </table>
+            <div class="space-y-3 p-4 sm:p-5">
+              ${programGroups.length ? programGroups.map(program => `
+                <details open class="student-program-group overflow-hidden rounded-xl border border-slate-200">
+                  <summary class="flex cursor-pointer list-none items-center gap-3 bg-slate-50 px-4 py-3 hover:bg-slate-100">
+                    <i class="student-program-chevron fa-solid fa-chevron-down text-[10px] text-instiki-red transition-transform"></i>
+                    <span class="min-w-0 flex-1 truncate text-sm font-bold text-instiki-navy">${escapeHtml(program)}</span>
+                    <span class="rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-500">${studentsByProgram[program].length} mahasiswa</span>
+                  </summary>
+                  <div class="overflow-x-auto">
+                    <table class="w-full min-w-[950px] text-left text-xs">
+                      <thead><tr class="border-t border-slate-100 text-[11px] uppercase text-slate-500"><th class="p-4">Nama</th><th class="p-4">NIM</th><th class="p-4">Jurusan / Prodi</th><th class="p-4">Email</th><th class="p-4">HP</th><th class="p-4">NIK</th></tr></thead>
+                      <tbody class="divide-y divide-slate-100">
+                        ${studentsByProgram[program].map(student => `
+                          <tr><td class="p-4 font-semibold text-slate-800">${escapeHtml(student.nama)}</td><td class="p-4">${escapeHtml(student.nim)}</td><td class="p-4">${escapeHtml(student.prodi)}</td><td class="p-4">${escapeHtml(student.email)}</td><td class="p-4">${escapeHtml(student.phone)}</td><td class="p-4 font-mono">${escapeHtml(maskStudentNik(student.nik))}</td></tr>
+                        `).join('')}
+                      </tbody>
+                    </table>
+                  </div>
+                </details>
+              `).join('') : `<p class="rounded-xl border border-slate-100 p-8 text-center text-sm text-slate-400">${appState.studentDirectory.length ? 'Tidak ada data yang cocok.' : 'Belum ada data. Unggah file melalui menu Unggah Data Mahasiswa.'}</p>`}
             </div>
           </section>
         </div>`;
         }
 
         function createDefaultStudentSummary() {
-            const programCounts = appState.studentDirectory.reduce((counts, student) => {
-                counts[student.prodi] = (counts[student.prodi] || 0) + 1;
+            const records = getStudentSummaryRecords();
+            const programCounts = records.reduce((counts, record) => {
+                const program = normalizeStudentSummaryProgram(record.prodi);
+                counts[program] = (counts[program] || 0) + 1;
                 return counts;
             }, {});
             const distribution = Object.keys(programCounts).sort((a, b) => a.localeCompare(b, 'id'))
                 .map(program => `- ${program}: ${programCounts[program]} mahasiswa`);
             return [
-                'RINGKASAN DATA MAHASISWA',
+                'RINGKASAN DATA MAHASISWA & ALUMNI',
                 `Tanggal ringkasan: ${new Date().toLocaleDateString('id-ID')}`,
-                `Jumlah mahasiswa terdata: ${appState.studentDirectory.length}`,
+                `Jumlah mahasiswa dan alumni terdata: ${records.length}`,
+                `Jumlah data tracer alumni: ${appState.alumniTracerRecords.length}`,
+                `Jumlah pengajuan rekognisi: ${appState.rekognisiList.length}`,
                 `Jumlah program studi: ${Object.keys(programCounts).length}`,
                 '',
                 'Distribusi per program studi:',
@@ -5757,21 +6029,440 @@
             if (preview) preview.textContent = value;
         }
 
+        function normalizeStudentSummaryProgram(program) {
+            return String(program || 'Program studi belum ditentukan')
+                .replace(/^(D[1-4]|S[1-3]|Profesi)\s+/i, '')
+                .trim();
+        }
+
+        function getStudentSummaryRecords() {
+            const recordsByNim = new Map();
+            appState.studentDirectory.forEach(record => {
+                if (record.nim) recordsByNim.set(record.nim, record);
+            });
+            appState.alumniTracerRecords.forEach(record => {
+                if (!record.nim) return;
+                const importedRecord = recordsByNim.get(record.nim) || {};
+                recordsByNim.set(record.nim, {
+                    ...importedRecord,
+                    ...record,
+                    tahunLulus: record.tahunLulus || importedRecord.tahunLulus,
+                    tanggalLulus: record.tanggalLulus || importedRecord.tanggalLulus,
+                    periodeLulus: record.periodeLulus || importedRecord.periodeLulus
+                });
+            });
+            return Array.from(recordsByNim.values());
+        }
+
+        function getStudentSummaryYear(value) {
+            const match = String(value || '').match(/(?:19|20)\d{2}/);
+            return match ? match[0] : '';
+        }
+
+        function getStudentSummaryGraduateYear(record) {
+            const recordYear = getStudentSummaryYear(record.tahunLulus) || getStudentSummaryYear(record.tanggalLulus);
+            if (recordYear) return recordYear;
+            if (record.nim === appState.cvProfile.nim) {
+                return getStudentSummaryYear(appState.cvProfile.tahunLulus) || getStudentSummaryYear(appState.cvProfile.tanggalLulus);
+            }
+            return '';
+        }
+
+        function getStudentSummaryGraduationPeriod(record) {
+            const value = record.periodeLulus || (record.nim === appState.cvProfile.nim ? appState.cvProfile.periodeLulus : '');
+            const match = String(value || '').trim().match(/^(?:periode\s*)?([12])$/i);
+            return match ? match[1] : '';
+        }
+
+        function getStudentSummaryFilterOptions() {
+            const years = new Set();
+            getStudentSummaryRecords().forEach(record => {
+                const year = getStudentSummaryGraduateYear(record);
+                if (year) years.add(year);
+            });
+            const programs = new Set();
+            getStudentSummaryRecords().forEach(record => {
+                programs.add(normalizeStudentSummaryProgram(record.prodi));
+            });
+            appState.rekognisiList.forEach(item => {
+                programs.add(normalizeStudentSummaryProgram(item.prodi));
+            });
+            return {
+                years: Array.from(years).sort((a, b) => b.localeCompare(a)),
+                periods: ['1', '2'],
+                programs: Array.from(programs).filter(Boolean).sort((a, b) => a.localeCompare(b, 'id'))
+            };
+        }
+
+        function getFilteredStudentSummarySources() {
+            const filters = appState.studentSummaryFilters;
+            const matchesProgram = record => filters.program === 'all'
+                || normalizeStudentSummaryProgram(record.prodi) === filters.program;
+            const matchesGraduatePeriod = record => {
+                const matchesYear = filters.year === 'all' || getStudentSummaryGraduateYear(record) === filters.year;
+                const matchesPeriod = filters.period === 'all' || getStudentSummaryGraduationPeriod(record) === filters.period;
+                return matchesYear && matchesPeriod;
+            };
+            const recordsByNim = new Map(getStudentSummaryRecords().map(record => [record.nim, record]));
+            const matchingRecognition = item => {
+                const graduate = recordsByNim.get(item.nim);
+                return graduate && matchesProgram(item) && matchesGraduatePeriod(graduate);
+            };
+            return {
+                records: getStudentSummaryRecords().filter(record =>
+                    matchesProgram(record) && matchesGraduatePeriod(record)
+                ),
+                alumni: appState.alumniTracerRecords.filter(record =>
+                    matchesProgram(record) && matchesGraduatePeriod(record)
+                ),
+                recognitions: appState.rekognisiList.filter(matchingRecognition)
+            };
+        }
+
+        function getStudentSummaryChartDefinitions() {
+            const sources = getFilteredStudentSummarySources();
+            const records = sources.records;
+            const groupCounts = (items, getLabel) => items.reduce((counts, item) => {
+                const label = getLabel(item);
+                counts[label] = (counts[label] || 0) + 1;
+                return counts;
+            }, {});
+            const toChartData = counts => {
+                const data = Object.keys(counts).sort((a, b) => a.localeCompare(b, 'id'))
+                    .map(label => ({label, value: counts[label]}));
+                return data.length ? data : [{label: 'Belum ada data', value: 0}];
+            };
+            const averageByProgram = field => {
+                const grouped = records.reduce((groups, record) => {
+                    if (record.status === 'Melanjutkan Pendidikan' || !Number.isFinite(Number(record[field]))) return groups;
+                    const program = normalizeStudentSummaryProgram(record.prodi);
+                    if (!groups[program]) groups[program] = [];
+                    groups[program].push(Number(record[field]));
+                    return groups;
+                }, {});
+                const data = Object.keys(grouped).sort((a, b) => a.localeCompare(b, 'id'))
+                    .map(label => ({
+                        label,
+                        value: Math.round(grouped[label].reduce((total, value) => total + value, 0) / grouped[label].length)
+                    }));
+                return data.length ? data : [{label: 'Belum ada data', value: 0}];
+            };
+            const statusLabels = {
+                'Bekerja (full time / part time)': 'Bekerja',
+                'Tidak kerja tetapi sedang mencari kerja': 'Mencari kerja',
+                'Belum memungkinkan bekerja': 'Belum bekerja',
+                'Melanjutkan Pendidikan': 'Studi lanjut'
+            };
+            const recognitionStatusLabels = {Verified: 'Terverifikasi', Pending: 'Menunggu verifikasi', Rejected: 'Perlu perbaikan'};
+
+            return [
+                {
+                    id: 'student-program',
+                    title: 'Mahasiswa & Alumni per Program Studi',
+                    description: 'Jumlah mahasiswa impor dan alumni tracer yang terdata pada setiap program studi.',
+                    type: 'bar',
+                    format: 'count',
+                    data: toChartData(groupCounts(records, record => normalizeStudentSummaryProgram(record.prodi)))
+                },
+                {
+                    id: 'alumni-status',
+                    title: 'Status Alumni',
+                    description: 'Perbandingan kondisi alumni berdasarkan status kerja, wirausaha, dan studi lanjut.',
+                    type: 'doughnut',
+                    format: 'count',
+                    data: toChartData(groupCounts(sources.alumni, record =>
+                        statusLabels[record.status] || (record.status === 'Wiraswasta' ? 'Wiraswasta' : record.status || 'Belum ada status')
+                    ))
+                },
+                {
+                    id: 'alumni-income',
+                    title: 'Rata-rata Pendapatan per Program Studi',
+                    description: 'Rata-rata pendapatan bulanan alumni yang memiliki nilai pendapatan di atas nol.',
+                    type: 'bar',
+                    format: 'currency',
+                    data: averageByProgram('gaji')
+                },
+                {
+                    id: 'alumni-wait-time',
+                    title: 'Masa Tunggu Mendapat Pekerjaan',
+                    description: 'Rata-rata masa tunggu kerja alumni dalam bulan; data studi lanjut tidak dihitung.',
+                    type: 'bar',
+                    format: 'months',
+                    data: averageByProgram('masaTunggu')
+                },
+                {
+                    id: 'recognition-category',
+                    title: 'Pengajuan Rekognisi per Kategori',
+                    description: 'Jumlah pengajuan rekognisi yang tercatat untuk setiap kategori pencapaian.',
+                    type: 'bar',
+                    format: 'count',
+                    data: toChartData(groupCounts(sources.recognitions, item => item.kategori || 'Tanpa kategori'))
+                },
+                {
+                    id: 'recognition-status',
+                    title: 'Status Verifikasi Rekognisi',
+                    description: 'Perbandingan pengajuan yang terverifikasi, menunggu, dan perlu diperbaiki.',
+                    type: 'doughnut',
+                    format: 'count',
+                    data: toChartData(groupCounts(sources.recognitions, item =>
+                        recognitionStatusLabels[item.status] || item.status || 'Tanpa status'
+                    ))
+                },
+                {
+                    id: 'recognition-program',
+                    title: 'Pengajuan Rekognisi per Program Studi',
+                    description: 'Jumlah pencapaian yang diajukan mahasiswa dari setiap program studi.',
+                    type: 'bar',
+                    format: 'count',
+                    data: toChartData(groupCounts(sources.recognitions, item => normalizeStudentSummaryProgram(item.prodi)))
+                }
+            ];
+        }
+
+        function ensureStudentSummaryChartSettings() {
+            const definitions = getStudentSummaryChartDefinitions();
+            if (!Array.isArray(appState.studentSummarySelectedCharts)) {
+                appState.studentSummarySelectedCharts = definitions.map(chart => chart.id);
+            }
+            appState.studentSummarySelectedCharts = appState.studentSummarySelectedCharts
+                .filter(id => definitions.some(chart => chart.id === id));
+            definitions.forEach(chart => {
+                if (!appState.studentSummaryChartSettings[chart.id]) {
+                    appState.studentSummaryChartSettings[chart.id] = {
+                        title: chart.title,
+                        description: chart.description,
+                        type: chart.type
+                    };
+                }
+            });
+            return definitions;
+        }
+
+        function getStudentSummaryChartColors() {
+            return ['#172853', '#A10303', '#FFAE00', '#0F766E', '#7C3AED', '#2563EB', '#DB2777', '#64748B'];
+        }
+
+        function initStudentSummaryCharts() {
+            const definitions = getStudentSummaryChartDefinitions()
+                .filter(chart => appState.studentSummarySelectedCharts.includes(chart.id));
+            if (!definitions.length) return;
+            if (!window.Chart) {
+                const status = document.getElementById('student-summary-chart-status');
+                if (status) status.textContent = 'Grafik tidak dapat dimuat. Periksa koneksi internet lalu muat ulang halaman.';
+                return;
+            }
+            const colors = getStudentSummaryChartColors();
+            definitions.forEach(definition => {
+                const canvas = document.getElementById(`student-summary-chart-${definition.id}`);
+                if (!canvas) return;
+                const settings = appState.studentSummaryChartSettings[definition.id];
+                const chart = new Chart(canvas, {
+                    type: settings.type,
+                    data: {
+                        labels: definition.data.map(item => item.label),
+                        datasets: [{
+                            label: settings.title,
+                            data: definition.data.map(item => item.value),
+                            backgroundColor: definition.data.map((item, index) => colors[index % colors.length]),
+                            borderColor: definition.data.map((item, index) => colors[index % colors.length]),
+                            borderWidth: 1,
+                            borderRadius: settings.type === 'bar' ? 6 : 0
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        plugins: {legend: {display: settings.type !== 'bar', position: 'bottom'}},
+                        scales: settings.type === 'bar'
+                            ? {y: {beginAtZero: true, ticks: {
+                                precision: definition.format === 'count' || definition.format === 'months' ? 0 : undefined,
+                                callback: value => definition.format === 'currency'
+                                    ? new Intl.NumberFormat('id-ID', {style: 'currency', currency: 'IDR', maximumFractionDigits: 0}).format(value)
+                                    : definition.format === 'months' ? `${value} bln` : value
+                            }}}
+                            : {}
+                    }
+                });
+                studentSummaryCharts.set(definition.id, chart);
+                activeCharts.push(chart);
+            });
+        }
+
+        function updateStudentSummaryChartSetting(chartId, field, value) {
+            const setting = appState.studentSummaryChartSettings[chartId];
+            if (!setting) return;
+            if (field === 'type' && !['bar', 'pie', 'doughnut'].includes(value)) return;
+            setting[field] = value;
+            const previewTitle = document.getElementById(`student-summary-chart-title-${chartId}`);
+            if (previewTitle) previewTitle.textContent = setting.title || 'Grafik Ringkasan';
+            const previewDescription = document.getElementById(`student-summary-chart-description-${chartId}`);
+            if (previewDescription) previewDescription.textContent = setting.description;
+            const canvas = document.getElementById(`student-summary-chart-${chartId}`);
+            if (canvas) canvas.setAttribute('aria-label', setting.title || 'Grafik Ringkasan');
+
+            const chart = studentSummaryCharts.get(chartId);
+            if (chart && field === 'type') {
+                chart.config.type = setting.type;
+                chart.options.plugins.legend.display = setting.type !== 'bar';
+                chart.options.scales = setting.type === 'bar'
+                    ? {y: {beginAtZero: true}}
+                    : {};
+                chart.update();
+            }
+        }
+
+        function toggleStudentSummaryChart(chartId, checked) {
+            const selected = appState.studentSummarySelectedCharts;
+            if (checked && !selected.includes(chartId)) selected.push(chartId);
+            if (!checked) {
+                appState.studentSummarySelectedCharts = selected.filter(id => id !== chartId);
+            }
+            renderPage();
+        }
+
+        function updateStudentSummaryFilter(field, value) {
+            if (!['year', 'period', 'program'].includes(field)) return;
+            if (value !== 'all') {
+                const options = getStudentSummaryFilterOptions();
+                const validValues = field === 'year'
+                    ? options.years
+                    : field === 'period' ? options.periods : options.programs;
+                if (!validValues.includes(value)) return;
+            }
+            appState.studentSummaryFilters[field] = value;
+            renderPage();
+        }
+
+        function updateStudentSummaryAiPrompt(value) {
+            appState.studentSummaryAiPrompt = value;
+        }
+
+        function requestStudentSummaryAiChart() {
+            if (!appState.studentSummaryAiPrompt.trim()) {
+                showToast('Tuliskan grafik yang ingin dibuat terlebih dahulu.', 'error');
+                return;
+            }
+            showToast('Prompt tersimpan di sesi prototipe. Pembuatan grafik AI aktif setelah layanan OpenAI terhubung.', 'info');
+        }
+
         function renderStudentSummaryPage() {
             if (!appState.studentSummaryDraft) appState.studentSummaryDraft = createDefaultStudentSummary();
+            const definitions = ensureStudentSummaryChartSettings();
+            const selectedCharts = definitions.filter(chart => appState.studentSummarySelectedCharts.includes(chart.id));
+            const sources = getFilteredStudentSummarySources();
+            const records = sources.records;
+            const programCount = new Set(records.map(record => normalizeStudentSummaryProgram(record.prodi))).size;
+            const filterOptions = getStudentSummaryFilterOptions();
+            const selectedYear = appState.studentSummaryFilters.year;
+            const selectedPeriod = appState.studentSummaryFilters.period;
+            const selectedProgram = appState.studentSummaryFilters.program;
+            const filterDescription = [
+                selectedYear === 'all' ? 'Semua tahun lulus' : `Tahun lulus ${selectedYear}`,
+                selectedPeriod === 'all' ? 'Semua periode kelulusan' : `Periode ${selectedPeriod}`,
+                selectedProgram === 'all' ? 'Semua program studi' : selectedProgram
+            ].join(' • ');
             return `
         <div class="space-y-6 fade-in">
-          <div class="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900"><i class="fa-solid fa-circle-info mr-1"></i>Periksa dan edit ringkasan di bawah. Tombol unduh membuat PDF langsung di browser; gunakan data dummy pada prototipe.</div>
+          <div class="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs leading-relaxed text-amber-900"><i class="fa-solid fa-circle-info mr-1"></i>Grafik dapat difilter berdasarkan tahun kelulusan, periode wisuda 1/2, dan program studi. Periode kelulusan mengikuti data tahun/periode lulus pada alumni, sedangkan rekognisi mengikuti periode kelulusan pemilik NIM terkait. Pilih grafik, edit keterangannya, lalu unduh pratinjau sebagai PDF.</div>
+          <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div class="rounded-xl border border-slate-200 bg-white p-4"><p class="text-[11px] font-bold uppercase text-slate-500">Mahasiswa & Alumni</p><p class="mt-1 font-display text-2xl font-extrabold text-instiki-navy">${records.length}</p></div>
+            <div class="rounded-xl border border-slate-200 bg-white p-4"><p class="text-[11px] font-bold uppercase text-slate-500">Program Studi</p><p class="mt-1 font-display text-2xl font-extrabold text-instiki-navy">${programCount}</p></div>
+            <div class="rounded-xl border border-slate-200 bg-white p-4"><p class="text-[11px] font-bold uppercase text-slate-500">Pengajuan Rekognisi</p><p class="mt-1 font-display text-2xl font-extrabold text-instiki-navy">${sources.recognitions.length}</p></div>
+          </div>
           <div class="grid grid-cols-1 gap-6 xl:grid-cols-2">
-            <section class="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-              <h2 class="font-display text-lg font-bold text-instiki-navy">Edit Ringkasan</h2>
-              <p class="mt-1 text-xs text-slate-500">Teks ini tidak memuat NIK atau data personal per mahasiswa.</p>
-              <textarea oninput="updateStudentSummaryDraft(this.value)" rows="16" class="mt-4 w-full rounded-xl border border-slate-300 p-4 font-mono text-xs leading-relaxed">${escapeHtml(appState.studentSummaryDraft)}</textarea>
-              <button onclick="downloadStudentSummaryPdf()" class="mt-4 rounded-xl bg-instiki-red px-4 py-3 text-sm font-bold text-white hover:bg-red-800"><i class="fa-solid fa-file-pdf mr-2"></i>Unduh Ringkasan PDF</button>
+            <section class="space-y-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+              <div>
+                <h2 class="font-display text-lg font-bold text-instiki-navy">Edit Ringkasan & Pilih Grafik</h2>
+                <p class="mt-1 text-xs text-slate-500">Keterangan dan teks dapat diedit sebelum diunduh.</p>
+              </div>
+              <div class="rounded-xl border border-indigo-100 bg-indigo-50/60 p-4">
+                <h3 class="text-sm font-bold text-indigo-950"><i class="fa-solid fa-filter mr-1"></i>Filter data grafik</h3>
+                <div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <label class="text-[11px] font-semibold text-slate-700">Tahun kelulusan
+                    <select onchange="updateStudentSummaryFilter('year', this.value)" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs">
+                      <option value="all" ${selectedYear === 'all' ? 'selected' : ''}>Semua tahun</option>
+                      ${filterOptions.years.map(year => `<option value="${year}" ${selectedYear === year ? 'selected' : ''}>${year}</option>`).join('')}
+                    </select>
+                  </label>
+                  <label class="text-[11px] font-semibold text-slate-700">Periode kelulusan
+                    <select onchange="updateStudentSummaryFilter('period', this.value)" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs">
+                      <option value="all" ${selectedPeriod === 'all' ? 'selected' : ''}>Semua periode</option>
+                      ${filterOptions.periods.map(period => `<option value="${period}" ${selectedPeriod === period ? 'selected' : ''}>Periode ${period}</option>`).join('')}
+                    </select>
+                  </label>
+                  <label class="text-[11px] font-semibold text-slate-700">Program studi
+                    <select onchange="updateStudentSummaryFilter('program', this.value)" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs">
+                      <option value="all" ${selectedProgram === 'all' ? 'selected' : ''}>Semua program studi</option>
+                      ${filterOptions.programs.map(program => `<option value="${escapeHtml(program)}" ${selectedProgram === program ? 'selected' : ''}>${escapeHtml(program)}</option>`).join('')}
+                    </select>
+                  </label>
+                </div>
+                <p class="mt-2 text-[10px] leading-relaxed text-indigo-900">Sedang menampilkan: ${escapeHtml(filterDescription)}. Periode tracer menggunakan angkatan, sedangkan periode rekognisi menggunakan tahun pengajuan.</p>
+              </div>
+              <div class="space-y-3">
+                <h3 class="text-sm font-bold text-slate-800">Grafik yang ditampilkan</h3>
+                ${definitions.map(chart => {
+                    const checked = appState.studentSummarySelectedCharts.includes(chart.id);
+                    const settings = appState.studentSummaryChartSettings[chart.id];
+                    return `
+                  <div class="rounded-xl border ${checked ? 'border-instiki-navy/30 bg-slate-50' : 'border-slate-200'} p-3">
+                    <label class="flex cursor-pointer items-start gap-2 text-xs font-bold text-slate-800">
+                      <input type="checkbox" ${checked ? 'checked' : ''} onchange="toggleStudentSummaryChart('${chart.id}', this.checked)" class="mt-0.5 h-4 w-4 accent-instiki-navy" />
+                      <span class="flex-1">${escapeHtml(chart.title)}</span>
+                      <span class="text-[10px] font-medium text-slate-500">${chart.data.length} kategori</span>
+                    </label>
+                    ${checked ? `
+                      <div class="mt-3 grid grid-cols-1 gap-2 border-t border-slate-200 pt-3 sm:grid-cols-[minmax(0,1fr)_9rem]">
+                        <label class="text-[11px] font-semibold text-slate-600">Judul
+                          <input maxlength="100" value="${escapeHtml(settings.title)}" oninput="updateStudentSummaryChartSetting('${chart.id}', 'title', this.value)" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs" />
+                        </label>
+                        <label class="text-[11px] font-semibold text-slate-600">Jenis grafik
+                          <select onchange="updateStudentSummaryChartSetting('${chart.id}', 'type', this.value)" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs">
+                            <option value="bar" ${settings.type === 'bar' ? 'selected' : ''}>Batang</option>
+                            <option value="pie" ${settings.type === 'pie' ? 'selected' : ''}>Lingkaran</option>
+                            <option value="doughnut" ${settings.type === 'doughnut' ? 'selected' : ''}>Donat</option>
+                          </select>
+                        </label>
+                        <label class="text-[11px] font-semibold text-slate-600 sm:col-span-2">Keterangan
+                          <textarea maxlength="240" rows="2" oninput="updateStudentSummaryChartSetting('${chart.id}', 'description', this.value)" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs">${escapeHtml(settings.description)}</textarea>
+                        </label>
+                      </div>` : ''}
+                  </div>`;
+                }).join('')}
+              </div>
+              <div class="rounded-xl border border-violet-200 bg-violet-50/60 p-4">
+                <h3 class="flex items-center gap-2 text-sm font-bold text-violet-950"><i class="fa-solid fa-wand-magic-sparkles"></i>Rancang Grafik dengan AI</h3>
+                <p class="mt-1 text-xs leading-relaxed text-violet-900">Tulis instruksi spesifik tentang data, pengelompokan, dan jenis grafik yang diinginkan. Integrasi OpenAI belum aktif; prompt ini disiapkan untuk alur AI berikutnya.</p>
+                <textarea rows="3" oninput="updateStudentSummaryAiPrompt(this.value)" placeholder="Contoh: Bandingkan rata-rata pendapatan alumni tiap prodi dalam grafik batang, urutkan dari tertinggi." class="mt-3 w-full rounded-lg border border-violet-200 bg-white p-3 text-xs">${escapeHtml(appState.studentSummaryAiPrompt)}</textarea>
+                <button type="button" onclick="requestStudentSummaryAiChart()" class="mt-2 rounded-lg border border-violet-300 bg-white px-3 py-2 text-xs font-bold text-violet-900 hover:bg-violet-100"><i class="fa-solid fa-paper-plane mr-1"></i>Kirim Prompt AI</button>
+                <p class="mt-2 text-[10px] text-violet-800">Untuk keamanan, koneksi OpenAI perlu dilakukan melalui backend—API key tidak disimpan di browser.</p>
+              </div>
+              <div>
+                <label for="student-summary-editor" class="block text-xs font-semibold text-slate-700">Teks ringkasan</label>
+                <textarea id="student-summary-editor" oninput="updateStudentSummaryDraft(this.value)" rows="10" class="mt-1.5 w-full rounded-xl border border-slate-300 p-4 font-mono text-xs leading-relaxed">${escapeHtml(appState.studentSummaryDraft)}</textarea>
+              </div>
+              <button onclick="downloadStudentSummaryPdf()" class="rounded-xl bg-instiki-red px-4 py-3 text-sm font-bold text-white hover:bg-red-800"><i class="fa-solid fa-file-pdf mr-2"></i>Unduh Ringkasan & Grafik PDF</button>
             </section>
-            <section class="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-              <h2 class="font-display text-lg font-bold text-instiki-navy">Pratinjau</h2>
-              <pre id="student-summary-preview" class="mt-4 min-h-80 whitespace-pre-wrap rounded-xl bg-slate-50 p-4 font-sans text-sm leading-relaxed text-slate-700">${escapeHtml(appState.studentSummaryDraft)}</pre>
+            <section class="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+              <div class="flex items-center justify-between gap-3">
+                <div><h2 class="font-display text-lg font-bold text-instiki-navy">Pratinjau Dokumen</h2><p class="mt-1 text-xs text-slate-500">${selectedCharts.length} grafik dipilih • ${escapeHtml(filterDescription)}</p></div>
+                <span class="rounded-full bg-emerald-50 px-3 py-1 text-[11px] font-bold text-emerald-700"><i class="fa-solid fa-eye mr-1"></i>Live</span>
+              </div>
+              <div id="student-summary-chart-status" class="space-y-4">
+                ${selectedCharts.length ? selectedCharts.map(chart => {
+                    const settings = appState.studentSummaryChartSettings[chart.id];
+                    return `
+                  <article class="rounded-xl border border-slate-200 bg-white p-4">
+                    <h3 id="student-summary-chart-title-${chart.id}" class="text-sm font-bold text-instiki-navy">${escapeHtml(settings.title || 'Grafik Ringkasan')}</h3>
+                    <p id="student-summary-chart-description-${chart.id}" class="mt-1 text-xs leading-relaxed text-slate-500">${escapeHtml(settings.description)}</p>
+                    <div class="relative mt-3 h-64 sm:h-72"><canvas id="student-summary-chart-${chart.id}" aria-label="${escapeHtml(settings.title || 'Grafik Ringkasan')}"></canvas></div>
+                  </article>`;
+                }).join('') : '<p class="rounded-xl border border-dashed border-slate-300 p-8 text-center text-sm text-slate-500">Pilih minimal satu grafik untuk ditampilkan di dokumen.</p>'}
+              </div>
+              <div class="rounded-xl border border-slate-200 p-4">
+                <h3 class="text-sm font-bold text-instiki-navy">Ringkasan</h3>
+                <pre id="student-summary-preview" class="mt-3 min-h-48 whitespace-pre-wrap font-sans text-sm leading-relaxed text-slate-700">${escapeHtml(appState.studentSummaryDraft)}</pre>
+              </div>
             </section>
           </div>
         </div>`;
@@ -5788,17 +6479,58 @@
                 showToast('Ringkasan PDF tidak boleh kosong.', 'error');
                 return;
             }
-            const pdf = new library({unit: 'mm', format: 'a4'});
-            pdf.setFont('helvetica', 'normal');
-            pdf.setFontSize(11);
-            const lines = pdf.splitTextToSize(summary, 180);
-            for (let index = 0; index < lines.length; index += 42) {
-                if (index) pdf.addPage();
-                pdf.text(lines.slice(index, index + 42), 15, 20);
+            const selectedCharts = getStudentSummaryChartDefinitions()
+                .filter(chart => appState.studentSummarySelectedCharts.includes(chart.id));
+            if (selectedCharts.some(chart => !studentSummaryCharts.has(chart.id))) {
+                showToast('Salah satu grafik belum siap. Muat ulang halaman lalu coba kembali.', 'error');
+                return;
             }
+
+            const pdf = new library({unit: 'mm', format: 'a4'});
+            pdf.setProperties({title: 'Ringkasan Data Mahasiswa INSTIKI', subject: 'Ringkasan mahasiswa, alumni, tracer, dan rekognisi'});
+            pdf.setFont('helvetica', 'bold');
+            pdf.setFontSize(17);
+            pdf.text('Ringkasan Data Mahasiswa & Alumni', 15, 18);
+            pdf.setFont('helvetica', 'normal');
+            pdf.setFontSize(10);
+            const yearLabel = appState.studentSummaryFilters.year === 'all'
+                ? 'Semua tahun kelulusan'
+                : `Tahun kelulusan ${appState.studentSummaryFilters.year}`;
+            const periodLabel = appState.studentSummaryFilters.period === 'all'
+                ? 'Semua periode kelulusan'
+                : `Periode kelulusan ${appState.studentSummaryFilters.period}`;
+            const programLabel = appState.studentSummaryFilters.program === 'all'
+                ? 'Semua program studi'
+                : appState.studentSummaryFilters.program;
+            pdf.text(pdf.splitTextToSize(`Filter: ${yearLabel} - ${periodLabel} - ${programLabel}`, 180), 15, 25);
+            const lines = pdf.splitTextToSize(summary, 180);
+            let y = 36;
+            lines.forEach(line => {
+                if (y > 282) {
+                    pdf.addPage();
+                    y = 20;
+                }
+                pdf.text(line, 15, y);
+                y += 5.5;
+            });
+
+            selectedCharts.forEach((definition, index) => {
+                if (index % 2 === 0) pdf.addPage();
+                const rowTop = index % 2 === 0 ? 18 : 153;
+                const setting = appState.studentSummaryChartSettings[definition.id];
+                pdf.setFont('helvetica', 'bold');
+                pdf.setFontSize(12);
+                pdf.text(pdf.splitTextToSize(setting.title || 'Grafik Ringkasan', 180), 15, rowTop);
+                pdf.setFont('helvetica', 'normal');
+                pdf.setFontSize(9);
+                const descriptionLines = pdf.splitTextToSize(setting.description || '', 180).slice(0, 3);
+                pdf.text(descriptionLines, 15, rowTop + 7);
+                pdf.addImage(studentSummaryCharts.get(definition.id).toBase64Image('image/png', 1), 'PNG', 15, rowTop + 20, 180, 105);
+            });
+
             pdf.save('Ringkasan_Data_Mahasiswa_INSTIKI.pdf');
-            recordAudit('Unduh ringkasan PDF', 'Data mahasiswa', `${appState.studentDirectory.length} data mahasiswa`);
-            showToast('Ringkasan PDF berhasil dibuat.', 'success');
+            recordAudit('Unduh ringkasan PDF', 'Data mahasiswa', `${getStudentSummaryRecords().length} mahasiswa/alumni; ${selectedCharts.length} grafik`);
+            showToast('Ringkasan dan grafik berhasil dibuat menjadi PDF.', 'success');
         }
 
         function appendDataSubmissionHistory(submission, status, note) {
