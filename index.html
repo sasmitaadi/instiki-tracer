@@ -6397,7 +6397,8 @@
                     </select>
                   </label>
                 </div>
-                <p class="mt-2 text-[10px] leading-relaxed text-indigo-900">Sedang menampilkan: ${escapeHtml(filterDescription)}. Periode tracer menggunakan angkatan, sedangkan periode rekognisi menggunakan tahun pengajuan.</p>
+                <p class="mt-2 text-[10px] leading-relaxed text-indigo-900">Sedang menampilkan: ${escapeHtml(filterDescription)}. Isi tahun_lulus dan periode_lulus (1/2) pada data mahasiswa/alumni agar filter periode dapat memilih lulusan secara tepat; rekognisi mengikuti data periode milik NIM terkait.</p>
+                ${!records.length && !sources.recognitions.length ? '<p class="mt-2 rounded-lg bg-white p-2 text-[11px] text-amber-800">Belum ada data yang cocok dengan filter ini. Pastikan tahun dan periode kelulusan sudah diisi pada data lulusan.</p>' : ''}
               </div>
               <div class="space-y-3">
                 <h3 class="text-sm font-bold text-slate-800">Grafik yang ditampilkan</h3>
